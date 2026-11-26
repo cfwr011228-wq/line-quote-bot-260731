@@ -838,6 +838,96 @@ function getPushTargetId(event) {
   return event.source.userId;
 }
 
+// ------------------- 「查看編號」按鈕:取代推播 -------------------
+// LINE的推播(pushMessage)會算每月額度,回覆(replyMessage)不算。
+// 所以報價/訂單寫入試算表的結果,不再用推播補發,而是在報價卡片下面放一顆按鈕;
+// 使用者按下去會產生一個新的回覆機會,這時再把商品編號(跟改報價/改利潤按鈕)用回覆送出,完全不佔額度。
+// 寫入結果暫存在記憶體(跟 sessions 一樣,機器人重新啟動就會消失,超過12小時也會清掉)。
+const pendingResults = new Map(); // token -> { createdAt, done, messages, promise }
+const PENDING_RESULT_TTL_MS = 12 * 60 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of pendingResults) {
+    if (now - v.createdAt > PENDING_RESULT_TTL_MS) pendingResults.delete(k);
+  }
+}, 30 * 60 * 1000).unref();
+
+// buildMessages(result, err) 在寫入完成(或失敗)時呼叫,回傳要回覆給使用者的訊息陣列。
+// 回傳 {token, attach}:先拿 token 放進按鈕,等回覆送出成功後,再用 attach(promise) 掛上背景寫入。
+function createPendingResult(buildMessages) {
+  const token = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  let markStarted;
+  const entry = {
+    createdAt: Date.now(),
+    done: false,
+    messages: null,
+    promise: new Promise((resolve) => { markStarted = resolve; }),
+  };
+  pendingResults.set(token, entry);
+  return {
+    token,
+    attach(work) {
+      Promise.resolve(work)
+        .then((result) => buildMessages(result, null), (err) => buildMessages(null, err))
+        .catch((e) => [buildStepMessage(`⚠️ ${e.message}`)])
+        .then((messages) => {
+          entry.messages = messages;
+          entry.done = true;
+          markStarted();
+        });
+    },
+  };
+}
+
+function buildResultButton(token, label, color) {
+  return {
+    type: 'button',
+    style: 'primary',
+    color: color || '#6B4F3B',
+    height: 'sm',
+    action: { type: 'postback', label, data: 'getresult=' + token, displayText: label },
+  };
+}
+
+// 沒有圖文卡片可以附在下面的情況(例如訂單),另外送一則只有按鈕的小卡片
+function buildResultButtonMessage(token, label) {
+  return {
+    type: 'flex',
+    altText: label,
+    contents: {
+      type: 'bubble',
+      size: 'kilo',
+      body: { type: 'box', layout: 'vertical', paddingAll: '12px', contents: [buildResultButton(token, label)] },
+    },
+  };
+}
+
+async function handlePostback(event) {
+  const data = (event.postback && event.postback.data) || '';
+  if (!data.startsWith('getresult=')) return;
+  const entry = pendingResults.get(data.slice('getresult='.length));
+  if (!entry) {
+    return client.replyMessage(event.replyToken, buildStepMessage(
+      '找不到這筆的紀錄（機器人可能剛重新啟動過）。\n請到表格確認這筆有沒有寫進去，沒有的話再重新送出一次。'
+    ));
+  }
+  if (!entry.done) {
+    await Promise.race([entry.promise, new Promise((resolve) => setTimeout(resolve, 12000))]);
+  }
+  if (!entry.done) {
+    return client.replyMessage(event.replyToken, buildStepMessage('⏳ 還在寫入試算表，請過幾秒後再按一次。'));
+  }
+  return client.replyMessage(event.replyToken, entry.messages);
+}
+
+// 最後一道防線:任何沒被接住的錯誤只記錄,不要讓Render上的程式整個結束重開
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandledRejection]', err && err.statusCode ? 'HTTP ' + err.statusCode : '', err && err.message ? err.message : err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err && err.message ? err.message : err);
+});
+
 // 依流程判斷要用哪個國旗表情符號
 function flagForFlow(flow, data) {
   if (flow === 'koreaKrw' || flow === 'dutyFreeOnline' || flow === 'dutyFreePhysical' || flow === 'peerKrw') return '🇰🇷';
@@ -903,11 +993,12 @@ function startFlowMessages(steps, session, infoMessages) {
 
 async function handleEvent(event) {
   try {
+    if (event.type === 'postback') return await handlePostback(event);
     return await handleEventInner(event);
   } catch (err) {
     console.error(err);
     // 安全網:任何沒被個別流程接住的錯誤,都在這裡攔下來回一句話,不要讓使用者完全沒反應、一直空等
-    if (event.type === 'message' && event.replyToken) {
+    if ((event.type === 'message' || event.type === 'postback') && event.replyToken) {
       try {
         return await client.replyMessage(event.replyToken, buildStepMessage(`⚠️ 發生非預期的錯誤：${err.message}\n請重新操作一次，或輸入「取消」重來。`));
       } catch (replyErr) {
@@ -1458,30 +1549,40 @@ if (session.flow === 'batchPhoto') {
     const sharedData = session.data.sharedData;
     sessions.delete(userId); // 先結束session,避免等待寫入的這段時間使用者又傳訊息卡到舊session
 
-    await client.replyMessage(event.replyToken, buildStepMessage(`收到，開始寫入 ${images.length} 筆商品，完成後會用另一則訊息通知商品編號，請稍等。`));
-
-    const pushTargetId = getPushTargetId(event); // 群組裡發話要送回群組,不是送到發話者個人
-    const successIds = [];
-    const failed = [];
-    for (let i = 0; i < images.length; i++) {
-      const itemData = { ...sharedData, color: colors[i], imageBase64: images[i] };
-      try {
-        const result = await submitToAppsScript(targetFlow, itemData, false);
-        successIds.push(result.productId);
-      } catch (err) {
-        failed.push(`${colors[i]}：${err.message}`);
+    const resultSlot = createPendingResult((result, err) => {
+      if (err) return [buildStepMessage(`⚠️ 批次寫入失敗：${err.message}`)];
+      const { successIds, failed } = result;
+      const lines = [];
+      if (successIds.length > 0) {
+        const idRangeText = successIds.length > 1 ? `${successIds[0]} ～ ${successIds[successIds.length - 1]}` : successIds[0];
+        lines.push(`✅ 已成立 ${successIds.length} 筆\n商品編號：${idRangeText}`);
       }
-    }
+      if (failed.length > 0) {
+        lines.push(`⚠️ 以下 ${failed.length} 筆失敗，請手動補：\n${failed.join('\n')}`);
+      }
+      return [buildStepMessage(lines.join('\n\n'))];
+    });
+    await client.replyMessage(event.replyToken, [
+      buildStepMessage(`收到，開始寫入 ${images.length} 筆商品，寫完後按下面的按鈕查看商品編號。`),
+      buildResultButtonMessage(resultSlot.token, '查看寫入結果'),
+    ]);
 
-    const lines = [];
-    if (successIds.length > 0) {
-      const idRangeText = successIds.length > 1 ? `${successIds[0]} ～ ${successIds[successIds.length - 1]}` : successIds[0];
-      lines.push(`✅ 已成立 ${successIds.length} 筆\n商品編號：${idRangeText}`);
-    }
-    if (failed.length > 0) {
-      lines.push(`⚠️ 以下 ${failed.length} 筆失敗，請手動補：\n${failed.join('\n')}`);
-    }
-    return client.pushMessage(pushTargetId, buildStepMessage(lines.join('\n\n')));
+    // 背景逐筆寫入(不 await,不擋住 webhook 回應)
+    resultSlot.attach((async () => {
+      const successIds = [];
+      const failed = [];
+      for (let i = 0; i < images.length; i++) {
+        const itemData = { ...sharedData, color: colors[i], imageBase64: images[i] };
+        try {
+          const result = await submitToAppsScript(targetFlow, itemData, false);
+          successIds.push(result.productId);
+        } catch (err) {
+          failed.push(`${colors[i]}：${err.message}`);
+        }
+      }
+      return { successIds, failed };
+    })());
+    return;
   }
 
   if (session.flow === 'override') {
@@ -1786,42 +1887,37 @@ if (session.flow === 'batchPhoto') {
     const finalData = session.data;
     const finalFlow = session.flow;
     sessions.delete(userId);
-    const quoteMessage = QUOTE_FLEX_STYLE[finalFlow]
-      ? buildQuoteFlex(finalFlow, finalData, dryRunResult)
-      : buildStepMessage(buildQuoteMessage(finalFlow, finalData, dryRunResult));
-    const messages = [...extraMessages.map((t) => buildStepMessage(t)), quoteMessage];
+    // 寫入試算表的結果不用推播(算LINE額度)送,改成報價卡片下面放一顆按鈕,按下去再用回覆送出商品編號
+    const resultSlot = createPendingResult((result, err) => {
+      if (err) return [buildStepMessage(`⚠️ 這筆寫入試算表失敗：${err.message}\n請重新送出一次`)];
+      if (finalFlow === 'order') {
+        return [buildStepMessage(`✅ 已成立\n訂單編號：${result.orders.map((o) => o.orderId).join('、')}`)];
+      }
+      const productId = String(result.productId);
+      return [buildStepMessage(`✅ 已成立\n商品編號：${productId}`, {
+        quickReplyItems: [
+          { label: '✏️ 改報價', text: `改報價／${productId}` },
+          { label: '✏️ 改利潤', text: `改利潤／${productId}` },
+        ],
+      })];
+    });
+    const buttonLabel = finalFlow === 'order' ? '查看訂單編號' : '查看商品編號';
+    const messages = [...extraMessages.map((t) => buildStepMessage(t))];
+    if (QUOTE_FLEX_STYLE[finalFlow]) {
+      messages.push(buildQuoteFlex(finalFlow, finalData, dryRunResult, { token: resultSlot.token, label: buttonLabel }));
+    } else {
+      messages.push(buildStepMessage(buildQuoteMessage(finalFlow, finalData, dryRunResult)));
+      messages.push(buildResultButtonMessage(resultSlot.token, buttonLabel));
+    }
     if (finalFlow !== 'order') {
       const flag = flagForFlow(finalFlow, finalData);
       messages.push(buildStepMessage(buildShortSummary(flag, finalData.brand, finalData.name, dryRunResult.total, finalData.color, finalData.size, finalData.style)));
     }
+    if (messages.length > 5) messages.splice(0, messages.length - 5); // LINE一次回覆最多5則
     await client.replyMessage(event.replyToken, messages);
 
-    // 背景真正寫入試算表,完成後用推播訊息補上商品編號(不 await,不擋住剛剛的回覆)
-    // 沒有收到這則補充訊息,就代表這筆沒有真的成立,需要重新送出一次。
-    const pushTargetId = getPushTargetId(event); // 群組裡發話要送回群組,不是送到發話者個人
-    submitToAppsScript(finalFlow, finalData, false)
-      .then((result) => {
-        if (finalFlow === 'order') {
-          const idText = result.orders.map((o) => o.orderId).join('、');
-          return client.pushMessage(pushTargetId, [
-            buildStepMessage('✅ 已成立\n訂單編號⬇️'),
-            buildStepMessage(idText),
-          ]);
-        }
-        // 商品報價:附上改報價/改利潤按鈕,商品編號已經帶好,不用再手動輸入一次
-        const productId = String(result.productId);
-        return client.pushMessage(pushTargetId, [
-          buildStepMessage(`✅ 已成立\n商品編號：${productId}`, {
-            quickReplyItems: [
-              { label: '✏️ 改報價', text: `改報價／${productId}` },
-              { label: '✏️ 改利潤', text: `改利潤／${productId}` },
-            ],
-          }),
-        ]);
-      })
-      .catch((err) => {
-        return client.pushMessage(pushTargetId, buildStepMessage(`⚠️ 剛剛那筆寫入試算表失敗：${err.message}\n請重新送出一次`));
-      });
+    // 回覆送出成功後,才在背景真正寫入試算表(不 await,不擋住 webhook 回應)
+    resultSlot.attach(submitToAppsScript(finalFlow, finalData, false));
 
     return;
   } catch (err) {
@@ -1843,19 +1939,15 @@ async function finalizeOrder(session, event, userId) {
 
   const finalData = session.data;
   sessions.delete(userId);
-  await client.replyMessage(event.replyToken, buildStepMessage(buildQuoteMessage('order', finalData, dryRunResult)));
-
-  const pushTargetId = getPushTargetId(event); // 群組裡發話要送回群組,不是送到發話者個人
-  submitToAppsScript('order', finalData, false)
-    .then((result) => {
-      return client.pushMessage(pushTargetId, [
-        buildStepMessage('✅ 已成立\n訂單編號⬇️'),
-        buildStepMessage(result.orders.map((o) => o.orderId).join('、')),
-      ]);
-    })
-    .catch((err) => {
-      return client.pushMessage(pushTargetId, buildStepMessage(`⚠️ 剛剛那筆寫入試算表失敗：${err.message}\n請重新送出一次`));
-    });
+  const resultSlot = createPendingResult((result, err) => {
+    if (err) return [buildStepMessage(`⚠️ 這筆寫入試算表失敗：${err.message}\n請重新送出一次`)];
+    return [buildStepMessage(`✅ 已成立\n訂單編號：${result.orders.map((o) => o.orderId).join('、')}`)];
+  });
+  await client.replyMessage(event.replyToken, [
+    buildStepMessage(buildQuoteMessage('order', finalData, dryRunResult)),
+    buildResultButtonMessage(resultSlot.token, '查看訂單編號'),
+  ]);
+  resultSlot.attach(submitToAppsScript('order', finalData, false));
 }
 
 async function submitToAppsScript(flow, data, dryRun) {
@@ -1997,7 +2089,7 @@ function buildProcurementCarousel(groups) {
   return { type: 'flex', altText: '採購清單', contents: { type: 'carousel', contents: bubbles } };
 }
 
-function buildQuoteFlex(flow, data, result) {
+function buildQuoteFlex(flow, data, result, resultButton) {
   const style = QUOTE_FLEX_STYLE[flow] || QUOTE_FLEX_STYLE.koreaKrw;
 
   function row(label, value) {
@@ -2055,6 +2147,10 @@ function buildQuoteFlex(flow, data, result) {
       ],
     },
   };
+  // 卡片最下面加一顆「查看商品編號」按鈕(取代原本的推播)
+  if (resultButton) {
+    bubble.footer.contents.push({ ...buildResultButton(resultButton.token, resultButton.label, style.accent), margin: 'md' });
+  }
 
   return { type: 'flex', altText: `${style.title}：${data.brand || data.peerName || ''} ${data.name || ''} $${result.total}`, contents: bubble };
 }
