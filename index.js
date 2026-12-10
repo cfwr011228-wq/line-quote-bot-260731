@@ -1171,7 +1171,37 @@ async function handleEventInner(event) {
       console.error('[shipImage] 出貨明細繪圖失敗', err);
       return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ 出貨明細圖片產生失敗：${err.message}`));
     }
-    return client.replyMessage(event.replyToken, images);
+    const detailMessages = images.slice(0, 4);
+    if (matched[0].ready.length > 0) {
+      detailMessages.push(buildBlockOptionsFlex('這位客人已到貨的商品要出貨了嗎？', [
+        { label: '標記已出貨', text: `標記已出貨 ${matched[0].name}` },
+      ]));
+    }
+    return client.replyMessage(event.replyToken, detailMessages);
+  }
+
+  // 標記已出貨:先跟你確認一次,避免誤按
+  const markAskMatch = text && text.match(/^標記已出貨\s+(.+)$/);
+  if (markAskMatch) {
+    const name = markAskMatch[1].trim();
+    return client.replyMessage(event.replyToken, buildStepMessage(
+      `要把「${name}」目前已到台灣的商品，全部標記成已出貨嗎？`,
+      { quickReplyItems: [
+        { label: '確定標記', text: `確認已出貨 ${name}` },
+        { label: '先不要', text: '取消' },
+      ] }
+    ));
+  }
+  const markDoMatch = text && text.match(/^確認已出貨\s+(.+)$/);
+  if (markDoMatch) {
+    const name = markDoMatch[1].trim();
+    try {
+      const json = await callAppsScript('markShipped', { customerName: name }, '標記失敗');
+      if (!json.count) return client.replyMessage(event.replyToken, buildStepMessage(`「${name}」目前沒有「已到台灣」的商品可以標記（可能已經標記過了）。`));
+      return client.replyMessage(event.replyToken, buildStepMessage(`✅ 已把「${name}」的 ${json.count} 筆（共 ${json.qty} 件）標記為已出貨`));
+    } catch (err) {
+      return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ ${err.message}`));
+    }
   }
 
   if (text === '收件資料') {
