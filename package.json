@@ -7,8 +7,9 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "@line/bot-sdk": "^9.4.2",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2"
-  }
+  "express": "...",
+  "@line/bot-sdk": "...",
+  "dotenv": "...",
+  "@napi-rs/canvas": "^1.2.1"
+}
 }
