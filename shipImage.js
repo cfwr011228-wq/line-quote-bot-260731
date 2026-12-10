@@ -3,8 +3,25 @@
 const path = require('path');
 const { createCanvas, GlobalFonts, loadImage } = require('@napi-rs/canvas');
 
-GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSansTC-Regular.otf'), 'NotoTC');
-GlobalFonts.registerFromPath(path.join(__dirname, 'fonts', 'NotoSansTC-Bold.otf'), 'NotoTCBold');
+// 字型檔在 fonts/ 資料夾;如果上傳時放錯位置(例如直接放在最外層),也一併找找看
+const fs = require('fs');
+function findFont(file) {
+  const candidates = [
+    path.join(__dirname, 'fonts', file),
+    path.join(__dirname, file),
+    path.join(process.cwd(), 'fonts', file),
+    path.join(process.cwd(), file),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+function loadFont(file, family) {
+  const p = findFont(file);
+  if (!p) { console.error(`[shipImage] 找不到字型檔 ${file}(請確認放在專案的 fonts 資料夾裡)`); return false; }
+  const ok = GlobalFonts.registerFromPath(p, family);
+  console.log(`[shipImage] 字型 ${file}: ${ok ? '載入成功' : '載入失敗'} (${p})`);
+  return !!ok;
+}
+const fontsOk = loadFont('NotoSansTC-Regular.otf', 'NotoTC') & loadFont('NotoSansTC-Bold.otf', 'NotoTCBold');
 
 const W = 900;
 const PAD = 36;
@@ -270,4 +287,4 @@ async function renderDetail(c, dateText) {
   return pages.map(drawPage);
 }
 
-module.exports = { renderOverview, renderDetail };
+module.exports = { renderOverview, renderDetail, fontsOk: !!fontsOk };

@@ -1118,6 +1118,7 @@ async function handleEventInner(event) {
   const shipOverviewMatch = text && text.match(/^(?:可出貨|出貨準備)\s*(\d*)$/);
   if (shipOverviewMatch) {
     if (!shipImage) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 出貨圖片功能尚未安裝完成（缺少 @napi-rs/canvas 或字型檔），請看部署說明。'));
+    if (!shipImage.fontsOk) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 找不到中文字型檔，圖片會變成方塊字。請確認專案的 fonts 資料夾裡有 NotoSansTC-Regular.otf 和 NotoSansTC-Bold.otf 兩個檔案，然後重新部署。'));
     if (!publicBaseUrl()) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 找不到機器人的公開網址，請在 Render 設定環境變數 PUBLIC_BASE_URL（例如 https://你的服務名稱.onrender.com）。'));
     let customers;
     try {
@@ -1142,6 +1143,7 @@ async function handleEventInner(event) {
     const keyword = shipDetailMatch[1].trim();
     if (!keyword) return client.replyMessage(event.replyToken, buildStepMessage('請先輸入「可出貨」，再點客人的名字；或直接打：出貨明細 客人名字或會員編號'));
     if (!shipImage) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 出貨圖片功能尚未安裝完成（缺少 @napi-rs/canvas 或字型檔），請看部署說明。'));
+    if (!shipImage.fontsOk) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 找不到中文字型檔，圖片會變成方塊字。請確認專案的 fonts 資料夾裡有 NotoSansTC-Regular.otf 和 NotoSansTC-Bold.otf 兩個檔案，然後重新部署。'));
     if (!publicBaseUrl()) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 找不到機器人的公開網址，請在 Render 設定環境變數 PUBLIC_BASE_URL。'));
     let customers;
     try {
