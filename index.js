@@ -123,7 +123,7 @@ function buildBlockOptionsFlex(promptText, items) {
     const label = typeof it === 'string' ? it : it.label;
     const text = typeof it === 'string' ? it : it.text;
     const display = typeof it === 'string' ? undefined : it.display; // 畫面上顯示的文字(可含換行),沒給就用 label
-    return { label: stripEmoji(String(label)), text: String(text), display: display === undefined ? undefined : stripEmoji(String(display)) };
+    return { label: stripEmoji(String(label)), text: String(text), display: display === undefined ? undefined : stripEmoji(String(display)), compact: typeof it === 'string' ? false : !!it.compact };
   });
 
   const rows = [];
@@ -149,7 +149,10 @@ function buildBlockOptionsFlex(promptText, items) {
           alignItems: 'center',
           action: { type: 'message', label: it.label.slice(0, 20) || it.text.slice(0, 20), text: it.text },
           contents: [
-            { type: 'text', text: it.display !== undefined ? it.display : it.label, color: isDark ? '#FFFFFF' : BLOCK_COFFEE_TEXT, size: 'sm', weight: 'bold', align: 'center', wrap: true },
+            it.compact
+              // 緊湊模式:不換行、字小一點,太長時 LINE 會自動縮小到放得下(客人姓名按鈕用)
+              ? { type: 'text', text: it.display !== undefined ? it.display : it.label, color: isDark ? '#FFFFFF' : BLOCK_COFFEE_TEXT, size: 'xs', weight: 'bold', align: 'center', wrap: false, adjustMode: 'shrink-to-fit' }
+              : { type: 'text', text: it.display !== undefined ? it.display : it.label, color: isDark ? '#FFFFFF' : BLOCK_COFFEE_TEXT, size: 'sm', weight: 'bold', align: 'center', wrap: true },
           ],
         };
       }),
@@ -797,12 +800,7 @@ function buildShipButtons(customers, page, totalPages) {
   const MAX_BUBBLES = 12;
   const bubbles = [];
   for (let i = 0; i < customers.length && bubbles.length < MAX_BUBBLES; i += PER_BUBBLE) {
-    const chunk = customers.slice(i, i + PER_BUBBLE).map((c) => {
-      const k = c.name.indexOf('-');
-      // 會員編號一行、名字一行,不會把名字從中間斷開
-      const display = k > 0 ? `${c.name.slice(0, k)}\n${c.name.slice(k + 1)}` : c.name;
-      return { label: c.name.slice(0, 20), display, text: `出貨明細 ${c.name}` };
-    });
+    const chunk = customers.slice(i, i + PER_BUBBLE).map((c) => ({ label: c.name.slice(0, 20), display: c.name, compact: true, text: `出貨明細 ${c.name}` }));
     bubbles.push(buildBlockOptionsFlex('點名字看出貨明細', chunk).contents);
   }
   if (page < totalPages && bubbles.length < MAX_BUBBLES) {
