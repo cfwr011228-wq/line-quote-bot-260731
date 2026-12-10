@@ -812,6 +812,24 @@ function buildShipButtons(customers, page, totalPages) {
   return { type: 'flex', altText: '點名字看出貨明細', contents: { type: 'carousel', contents: bubbles } };
 }
 
+// 客戶明細:回覆連結 + 明細圖片(圖片功能沒裝好或畫圖失敗時,至少還是會給連結)
+async function buildCustomerSummaryMessages(customerName) {
+  const token = await fetchCustomerToken(customerName);
+  const url = `${APPS_SCRIPT_URL}?token=${token}`;
+  const messages = [buildStepMessage(`「${customerName}」的訂購明細⬇️\n${url}`)];
+  if (shipImage && shipImage.fontsOk && publicBaseUrl()) {
+    try {
+      const data = await callAppsScript('getCustomerSummary', { customerName }, '查詢明細失敗');
+      const images = await shipImage.renderCustomerSummary(data, customerName, taipeiDateText());
+      images.slice(0, 4).forEach((buf) => messages.push(storeShipImage(buf)));
+      if (images.length > 4) messages.push(buildStepMessage('⚠️ 明細太長，圖片只顯示前 4 張，完整內容請看上面的連結。'));
+    } catch (err) {
+      console.error('[customerSummary] 明細圖片產生失敗', err);
+    }
+  }
+  return messages;
+}
+
 async function fetchShipReadiness() {
   const json = await callAppsScript('listShipReady', {}, '查詢失敗');
   return json.customers; // [{ name, unpaid, ready:[{label,qty}], missing:[{label,qty,status}] }]
@@ -1823,14 +1841,11 @@ if (session.flow === 'batchPhoto') {
     }
     sessions.delete(userId);
     const customerName = resolution.resolved;
-    let token;
     try {
-      token = await fetchCustomerToken(customerName);
+      return client.replyMessage(event.replyToken, await buildCustomerSummaryMessages(customerName));
     } catch (err) {
       return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ ${err.message}`));
     }
-    const url = `${APPS_SCRIPT_URL}?token=${token}`;
-    return client.replyMessage(event.replyToken, buildStepMessage(`「${customerName}」的訂購明細⬇️\n${url}`));
   }
 
   if (session.flow === 'customerDisambiguate') {
@@ -1845,14 +1860,11 @@ if (session.flow === 'batchPhoto') {
     sessions.delete(userId);
 
     if (nextFlow === 'customerSummary') {
-      let token;
       try {
-        token = await fetchCustomerToken(customerName);
+        return client.replyMessage(event.replyToken, await buildCustomerSummaryMessages(customerName));
       } catch (err) {
         return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ ${err.message}`));
       }
-      const url = `${APPS_SCRIPT_URL}?token=${token}`;
-      return client.replyMessage(event.replyToken, buildStepMessage(`「${customerName}」的訂購明細⬇️\n${url}`));
     }
 
     if (nextFlow === 'collectPayment') {
