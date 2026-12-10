@@ -749,6 +749,68 @@ const FLOWS = {
 // 保活排程(例如 cron-job.org)呼叫這個路徑就好,單純回應 OK,不會動到任何 LINE 訊息處理邏輯
 app.get('/', (req, res) => res.status(200).send('OK'));
 
+// ------------------- 出貨準備圖片 -------------------
+// 圖片畫好之後暫存在記憶體,用這個網址讓 LINE 抓去顯示(LINE 圖片訊息只吃網址,不能直接傳檔案)。
+// 機器人重新啟動就會清空;LINE 傳出去的圖片本身 LINE 自己有存,聊天室裡舊的圖片不受影響。
+let shipImage = null;
+try {
+  shipImage = require('./shipImage');
+} catch (err) {
+  console.error('[shipImage] 載入失敗,「可出貨」功能無法使用:', err.message);
+}
+const shipImageStore = new Map(); // id -> { buf, expiresAt }
+const SHIP_IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of shipImageStore) if (v.expiresAt < now) shipImageStore.delete(k);
+}, 30 * 60 * 1000).unref();
+
+app.get('/ship-img/:id.png', (req, res) => {
+  const entry = shipImageStore.get(req.params.id);
+  if (!entry) return res.status(404).end();
+  res.set('Content-Type', 'image/png');
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.send(entry.buf);
+});
+
+function publicBaseUrl() {
+  return (process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+}
+
+// 把畫好的 PNG 存起來,回傳 LINE 圖片訊息物件
+function storeShipImage(buf) {
+  const id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  shipImageStore.set(id, { buf, expiresAt: Date.now() + SHIP_IMAGE_TTL_MS });
+  const url = `${publicBaseUrl()}/ship-img/${id}.png`;
+  return { type: 'image', originalContentUrl: url, previewImageUrl: url };
+}
+
+function taipeiDateText() {
+  const d = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+}
+
+// 「可出貨」圖片下面的按鈕:點客人名字直接看他的出貨明細,不用手打。每張卡片放6位,最多12張卡片。
+function buildShipButtons(customers, page, totalPages) {
+  const PER_BUBBLE = 6;
+  const MAX_BUBBLES = 12;
+  const bubbles = [];
+  for (let i = 0; i < customers.length && bubbles.length < MAX_BUBBLES; i += PER_BUBBLE) {
+    const chunk = customers.slice(i, i + PER_BUBBLE).map((c) => ({ label: c.name.slice(0, 20), text: `出貨明細 ${c.name}` }));
+    bubbles.push(buildBlockOptionsFlex('點名字看出貨明細', chunk).contents);
+  }
+  if (page < totalPages && bubbles.length < MAX_BUBBLES) {
+    bubbles.push(buildBlockOptionsFlex(`目前第 ${page} / ${totalPages} 頁`, [{ label: '下一頁', text: `可出貨 ${page + 1}` }]).contents);
+  }
+  if (bubbles.length === 0) return null;
+  return { type: 'flex', altText: '點名字看出貨明細', contents: { type: 'carousel', contents: bubbles } };
+}
+
+async function fetchShipReadiness() {
+  const json = await callAppsScript('listShipReady', {}, '查詢失敗');
+  return json.customers; // [{ name, unpaid, ready:[{label,qty}], missing:[{label,qty,status}] }]
+}
+
 // ------------------- LINE webhook -------------------
 
 app.post('/webhook', line.middleware(config), async (req, res) => {
@@ -1053,6 +1115,63 @@ async function handleEventInner(event) {
     return client.replyMessage(event.replyToken, messages);
   }
 
+  const shipOverviewMatch = text && text.match(/^(?:可出貨|出貨準備)\s*(\d*)$/);
+  if (shipOverviewMatch) {
+    if (!shipImage) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 出貨圖片功能尚未安裝完成（缺少 @napi-rs/canvas 或字型檔），請看部署說明。'));
+    if (!publicBaseUrl()) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 找不到機器人的公開網址，請在 Render 設定環境變數 PUBLIC_BASE_URL（例如 https://你的服務名稱.onrender.com）。'));
+    let customers;
+    try {
+      customers = await fetchShipReadiness();
+    } catch (err) {
+      return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ ${err.message}`));
+    }
+    const result = shipImage.renderOverview(customers || [], taipeiDateText());
+    const IMAGES_PER_PAGE = 4; // LINE 一次回覆最多5則:4張圖 + 1則「點名字看明細」按鈕
+    const totalPages = Math.max(1, Math.ceil(result.images.length / IMAGES_PER_PAGE));
+    const page = Math.min(Math.max(parseInt(shipOverviewMatch[1], 10) || 1, 1), totalPages);
+    const from = (page - 1) * IMAGES_PER_PAGE;
+    const messages = result.images.slice(from, from + IMAGES_PER_PAGE).map(storeShipImage);
+    const pageCustomers = result.pageCustomers.slice(from, from + IMAGES_PER_PAGE).flat();
+    const buttons = buildShipButtons(pageCustomers, page, totalPages);
+    if (buttons) messages.push(buttons);
+    return client.replyMessage(event.replyToken, messages);
+  }
+
+  const shipDetailMatch = text && text.match(/^出貨(?:明細|單)[\s／:：]*(.*)$/);
+  if (shipDetailMatch) {
+    const keyword = shipDetailMatch[1].trim();
+    if (!keyword) return client.replyMessage(event.replyToken, buildStepMessage('請先輸入「可出貨」，再點客人的名字；或直接打：出貨明細 客人名字或會員編號'));
+    if (!shipImage) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 出貨圖片功能尚未安裝完成（缺少 @napi-rs/canvas 或字型檔），請看部署說明。'));
+    if (!publicBaseUrl()) return client.replyMessage(event.replyToken, buildStepMessage('⚠️ 找不到機器人的公開網址，請在 Render 設定環境變數 PUBLIC_BASE_URL。'));
+    let customers;
+    try {
+      customers = await fetchShipReadiness();
+    } catch (err) {
+      return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ ${err.message}`));
+    }
+    const kw = keyword.toLowerCase();
+    const list = customers || [];
+    const exact = list.filter((c) => c.name.toLowerCase() === kw);
+    const matched = exact.length === 1 ? exact : list.filter((c) => c.name.toLowerCase().includes(kw));
+    if (matched.length === 0) {
+      return client.replyMessage(event.replyToken, buildStepMessage(`找不到「${keyword}」目前有待出貨的商品（可能已全部出貨、已取消，或名字打錯）。`));
+    }
+    if (matched.length > 1) {
+      return client.replyMessage(event.replyToken, [
+        buildStepMessage(`符合的客人有 ${matched.length} 位，請點選：`),
+        buildShipButtons(matched.slice(0, 12), 1, 1),
+      ]);
+    }
+    let images;
+    try {
+      images = (await shipImage.renderDetail(matched[0], taipeiDateText())).slice(0, 5).map(storeShipImage);
+    } catch (err) {
+      console.error('[shipImage] 出貨明細繪圖失敗', err);
+      return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ 出貨明細圖片產生失敗：${err.message}`));
+    }
+    return client.replyMessage(event.replyToken, images);
+  }
+
   if (text === '收件資料') {
     sessions.set(userId, { flow: 'shippingInfo', data: {} });
     return client.replyMessage(event.replyToken, buildStepMessage(
@@ -1111,6 +1230,7 @@ async function handleEventInner(event) {
         { label: '📦 更新採購表', text: '更新採購表' },
         { label: '📊 更新營收表', text: '更新營收表' },
         { label: '📋 採購清單', text: '採購清單' },
+        { label: '🚚 可出貨', text: '可出貨' },
       ],
     }));
   }
@@ -1226,7 +1346,7 @@ async function handleEventInner(event) {
       '輸入「選單」查看所有功能\n\n' +
       '📋 報價\n・同行報價\n・韓國代購／線上免稅店／實體免稅店／美國代購\n・批次貼圖\n\n' +
       '📦 訂單\n・新增訂單\n・收款\n・客戶明細\n・收件資料\n\n' +
-      '🛠️ 管理\n・改報價／改利潤\n・更新採購表／更新營收表\n・採購清單'
+      '🛠️ 管理\n・改報價／改利潤\n・更新採購表／更新營收表\n・採購清單\n・可出貨（點名字看出貨明細）'
     ));
   }
 
@@ -1908,10 +2028,6 @@ if (session.flow === 'batchPhoto') {
     } else {
       messages.push(buildStepMessage(buildQuoteMessage(finalFlow, finalData, dryRunResult)));
       messages.push(buildResultButtonMessage(resultSlot.token, buttonLabel));
-    }
-    if (finalFlow !== 'order') {
-      const flag = flagForFlow(finalFlow, finalData);
-      messages.push(buildStepMessage(buildShortSummary(flag, finalData.brand, finalData.name, dryRunResult.total, finalData.color, finalData.size, finalData.style)));
     }
     if (messages.length > 5) messages.splice(0, messages.length - 5); // LINE一次回覆最多5則
     await client.replyMessage(event.replyToken, messages);
