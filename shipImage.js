@@ -313,139 +313,204 @@ function wrapLines(ctx, text, maxW, maxLines) {
   return lines;
 }
 
+// 客人明細圖:版面、顏色、字級、標籤都照客人網頁(Apps Script 的 buildCustomerSummaryHtml)畫,兩邊看起來一樣。
+// 用網頁的 CSS 像素當單位畫(寬 480px),整張放大 W/480 倍輸出。
 async function renderCustomerSummary(data, customerName, dateText) {
+  const K = W / 480;
   const items = data.items || [];
   await Promise.all(items.map(async (x) => { x.img = await loadThumb(x.image); }));
 
-  const blocks = [];
-  // 摘要卡
-  const hasExtra = (data.refundPending > 0 ? 1 : 0) + (data.storeCredit > 0 ? 1 : 0);
-  const summaryH = hasExtra ? 246 + hasExtra * 44 + 18 : 250;
-  blocks.push({
-    height: summaryH,
-    draw(ctx, y) {
-      ctx.fillStyle = C.white; ctx.fillRect(0, y, W, summaryH);
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillStyle = C.muted; ctx.font = F(22, false);
-      ctx.fillText('尚未付款', PAD, y + 40);
-      ctx.fillStyle = C.red; ctx.font = F(64, true);
-      ctx.fillText(`$${data.unpaid}`, PAD, y + 112);
-      // 四個數字
-      const stats = [['總金額', `$${data.total}`], ['已收', `$${data.paidTotal}`], ['總件數', String(data.totalQty || 0)], ['款數', String(data.productKinds || 0)]];
-      const colW = (W - PAD * 2) / 4;
-      ctx.strokeStyle = C.line; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(PAD, y + 140); ctx.lineTo(W - PAD, y + 140); ctx.stroke();
-      stats.forEach((st, i) => {
-        ctx.fillStyle = C.muted; ctx.font = F(20, false);
-        ctx.fillText(st[0], PAD + colW * i, y + 176);
-        ctx.fillStyle = C.text; ctx.font = F(30, true);
-        ctx.fillText(st[1], PAD + colW * i, y + 216);
-      });
-      let yy = y + 286;
-      if (hasExtra) { ctx.strokeStyle = C.line; ctx.beginPath(); ctx.moveTo(PAD, y + 244); ctx.lineTo(W - PAD, y + 244); ctx.stroke(); }
-      const extra = [];
-      if (data.refundPending > 0) extra.push(['待退款', `$${data.refundPending}`, C.amber]);
-      if (data.storeCredit > 0) extra.push(['購物金餘額', `$${data.storeCredit}`, C.coffee]);
-      extra.forEach((e) => {
-        ctx.fillStyle = C.muted; ctx.font = F(22, false);
-        ctx.fillText(e[0], PAD, yy);
-        ctx.fillStyle = e[2]; ctx.font = F(26, true);
-        const w = ctx.measureText(e[1]).width;
-        ctx.fillText(e[1], W - PAD - w, yy);
-        yy += 44;
-      });
-    },
-  });
-  // 表頭
-  blocks.push({
-    height: 56,
-    draw(ctx, y) {
-      ctx.fillStyle = C.coffee; ctx.fillRect(0, y, W, 56);
-      ctx.fillStyle = C.white; ctx.font = F(22, true); ctx.textBaseline = 'middle';
-      ctx.fillText('商品', PAD, y + 29);
-      [['單價', 600, 'right'], ['數量', 686, 'center'], ['小計', W - PAD, 'right']].forEach(([t, x, al]) => {
-        const w = ctx.measureText(t).width;
-        ctx.fillText(t, al === 'right' ? x - w : x - w / 2, y + 29);
-      });
-    },
-  });
-  if (!items.length) blocks.push({ height: 140, draw(ctx, y) { ctx.fillStyle = C.white; ctx.fillRect(0, y, W, 140); ctx.fillStyle = C.muted; ctx.font = F(26, false); ctx.textBaseline = 'middle'; ctx.fillText('目前沒有進行中的訂單', PAD, y + 70); } });
+  const CW = 452;                 // 卡片寬(480 - 左右各 14)
+  const X0 = 14;                  // 卡片左邊
+  const COL = { p: 60, q: 36, t: 62 };
+  const TH = 14;                  // 表格卡左右內距
+  const imgW = 40;
+  const nmW = CW - TH * 2 - imgW - 10 - COL.p - COL.q - COL.t - 6;   // 商品名稱欄可用寬度
+  const col = { bg: '#faf7f3', line: '#efe7de', text: '#3a2f26', muted: '#9a8c7e', spec: '#8a7c6f', price: '#7a6c5f', coffee: '#6b4f3b', red: '#a8432f' };
+  const f = (px, bold) => `${px}px ${bold ? 'NotoTCBold' : 'NotoTC'}`;
+  const m = createCanvas(10, 10).getContext('2d');
+  const money = (v) => (v < 0 ? `-$${Math.abs(v)}` : `$${v}`);
 
-  const measure = createCanvas(10, 10).getContext('2d');
-  items.forEach((it) => {
-    const tx = PAD + 72 + 18;
-    const nameMaxW = 600 - 60 - tx; // 名稱欄寬(單價欄左邊留空)
-    measure.font = F(25, true);
-    const nameLines = wrapLines(measure, it.name, nameMaxW, 2);
-    const spec = [it.color, it.size, it.style].filter(Boolean).join(' · ');
-    measure.font = F(21, false);
-    const specLines = spec ? wrapLines(measure, spec, nameMaxW, 2) : [];
-    const brand = it.brand && it.brand !== '-' ? String(it.brand) : '';
-    const h = Math.max(120, 24 + (brand ? 28 : 0) + nameLines.length * 32 + specLines.length * 28 + 44);
-    blocks.push({
-      height: h,
-      draw(ctx, y) {
-        ctx.fillStyle = C.white; ctx.fillRect(0, y, W, h);
-        ctx.strokeStyle = C.line; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(PAD, y + h - 1); ctx.lineTo(W - PAD, y + h - 1); ctx.stroke();
-        ctx.save();
-        if (it.cancelled) ctx.globalAlpha = 0.55;
-        // 縮圖
-        const ty = y + 20;
-        ctx.save(); roundRect(ctx, PAD, ty, 72, 72, 12); ctx.clip();
-        ctx.fillStyle = '#E8E2DB'; ctx.fillRect(PAD, ty, 72, 72);
-        if (it.img) {
-          const r = Math.max(72 / it.img.width, 72 / it.img.height);
-          const dw = it.img.width * r, dh = it.img.height * r;
-          ctx.drawImage(it.img, PAD + (72 - dw) / 2, ty + (72 - dh) / 2, dw, dh);
-        }
-        ctx.restore();
-        let yy = y + 22;
-        ctx.textBaseline = 'top';
-        if (brand) { ctx.fillStyle = C.muted; ctx.font = F(20, false); ctx.fillText(fit(ctx, brand, nameMaxW), tx, yy); yy += 28; }
-        ctx.fillStyle = C.text; ctx.font = F(25, true);
-        nameLines.forEach((l) => { ctx.fillText(l, tx, yy); yy += 32; });
-        ctx.fillStyle = C.muted; ctx.font = F(21, false);
-        specLines.forEach((l) => { ctx.fillText(l, tx, yy); yy += 28; });
-        // 標籤
-        let cx = tx;
-        const tags = [];
-        if (it.payLabel) tags.push(it.payLabel === '未收款' ? [it.payLabel, C.red, '#FCEBEB'] : [it.payLabel, C.green, C.greenBg]);
-        else if (it.reserve) tags.push(['取貨時支付', '#185FA5', '#E6F1FB']);
-        else if (it.offset) tags.push(['折抵', C.amber, C.amberBg]);
-        else tags.push(it.paid ? ['已收款', C.green, C.greenBg] : ['未收款', C.red, '#FCEBEB']);
-        if (it.status) tags.push(it.cancelled ? [it.status, '#666666', '#EEEEEE'] : [it.status, C.coffee, '#F1EBE4']);
-        yy += 4;
-        tags.forEach((t) => { cx += chipLeft(ctx, t[0], cx, yy, t[1], t[2]) + 8; });
-        ctx.restore();
-
-        // 右邊數字
-        ctx.textBaseline = 'middle';
-        const midY = y + h / 2;
-        const lineItem = it.isProduct || it.cancelled;
-        if (it.cancelled) ctx.globalAlpha = 0.55;
-        if (lineItem) {
-          ctx.fillStyle = C.muted; ctx.font = F(23, false);
-          const pt = `$${it.unitPrice}`;
-          ctx.fillText(pt, 600 - ctx.measureText(pt).width, midY);
-          const q = Number(it.qty) || 0;
-          ctx.fillStyle = q > 1 ? C.red : C.coffee; ctx.font = F(q > 1 ? 34 : 28, true);
-          const qt = String(q);
-          ctx.fillText(qt, 686 - ctx.measureText(qt).width / 2, midY);
-        }
-        ctx.fillStyle = C.text; ctx.font = F(26, true);
-        const st = it.subtotal < 0 ? `-$${Math.abs(it.subtotal)}` : `$${it.subtotal}`;
-        ctx.fillText(st, W - PAD - ctx.measureText(st).width, midY);
-        ctx.globalAlpha = 1;
-      },
+  // ---- 摘要卡 ----
+  const extra = [];
+  if (data.refundPending > 0) extra.push(['待退款', `$${data.refundPending}`, '#a67c00']);
+  if (data.storeCredit > 0) extra.push(['購物金餘額', `$${data.storeCredit}`, col.coffee]);
+  const sumH = 18 + 18 + 24 + 12 + 17 + 40 + 14 + 12 + 17 + 22 + 14 + (extra.length ? 12 + 10 + extra.length * 18 + (extra.length - 1) * 4 : 0);
+  function drawSummary(ctx, y) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(90,60,30,.08)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;
+    ctx.fillStyle = '#fff'; roundRect(ctx, X0, y, CW, sumH, 18); ctx.fill();
+    ctx.restore();
+    ctx.textBaseline = 'middle';
+    const x = X0 + 16;
+    let t = y + 18;
+    ctx.fillStyle = col.muted; ctx.font = f(13); ctx.fillText('訂購明細', x, t + 9); t += 18;
+    ctx.fillStyle = col.text; ctx.font = f(17, true); ctx.fillText(fit(ctx, customerName, CW - 32), x, t + 12); t += 24 + 12;
+    ctx.fillStyle = col.muted; ctx.font = f(12); ctx.fillText('尚未付款', x, t + 8.5); t += 17;
+    ctx.fillStyle = col.red; ctx.font = f(36, true); ctx.fillText(`$${data.unpaid}`, x, t + 20); t += 40 + 14;
+    ctx.strokeStyle = col.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, t); ctx.lineTo(X0 + CW - 16, t); ctx.stroke();
+    t += 12;
+    const stats = [['總金額', `$${data.total}`], ['已收', `$${data.paidTotal}`], ['總件數', String(data.totalQty || 0)], ['款數', String(data.productKinds || 0)]];
+    const cw = (CW - 32) / 4;
+    stats.forEach((st, i) => {
+      ctx.fillStyle = col.muted; ctx.font = f(12); ctx.fillText(st[0], x + cw * i, t + 8.5);
+      ctx.fillStyle = col.text; ctx.font = f(16, true); ctx.fillText(st[1], x + cw * i, t + 17 + 11);
     });
+    t += 17 + 22;
+    if (extra.length) {
+      const ly = t + 12;
+      ctx.beginPath(); ctx.moveTo(x, ly); ctx.lineTo(X0 + CW - 16, ly); ctx.stroke();
+      let yy = ly + 10;
+      extra.forEach((e) => {
+        ctx.fillStyle = col.muted; ctx.font = f(13); ctx.fillText(e[0], x, yy + 9);
+        ctx.fillStyle = e[2]; ctx.font = f(13, true);
+        ctx.fillText(e[1], X0 + CW - 16 - ctx.measureText(e[1]).width, yy + 9);
+        yy += 22;
+      });
+    }
+  }
+
+  // ---- 每一列先量好高度 ----
+  const rows = items.map((it) => {
+    m.font = f(13, true);
+    const nameLines = wrapLines(m, it.name, nmW, 4);
+    const spec = [it.color, it.size, it.style].filter(Boolean).join(' · ');
+    m.font = f(12);
+    const specLines = spec ? wrapLines(m, spec, nmW, 3) : [];
+    const brand = it.brand && it.brand !== '-' ? String(it.brand) : '';
+    const tags = [];
+    if (it.payLabel) tags.push(it.payLabel === '未收款' ? [it.payLabel, '#fcebeb', '#a32d2d'] : [it.payLabel, '#eaf3de', '#3b6d11']);
+    else if (it.reserve) tags.push(['取貨時支付', '#e6f1fb', '#185fa5']);
+    else if (it.offset) tags.push(['折抵', '#fff3d6', '#a67c00']);
+    else tags.push(it.paid ? ['已收款', '#eaf3de', '#3b6d11'] : ['未收款', '#fcebeb', '#a32d2d']);
+    if (it.status) tags.push(it.cancelled ? [it.status, '#eeeeee', '#666666'] : [it.status, '#f1ebe4', col.coffee]);
+    // 標籤排版(超過欄寬就換行)
+    m.font = f(10.5);
+    let tx = 0, tline = 0;
+    const tagPos = tags.map((tg) => {
+      const w = m.measureText(tg[0]).width + 14;
+      if (tx > 0 && tx + w > nmW) { tx = 0; tline += 1; }
+      const pos = { x: tx, line: tline, w };
+      tx += w + 3;
+      return pos;
+    });
+    const tagLines = tags.length ? tline + 1 : 0;
+    const textH = (brand ? 13.2 : 0) + nameLines.length * 16.9 + (specLines.length ? 1 + specLines.length * 15.6 : 0) + tagLines * 20;
+    const h = Math.max(imgW, textH) + 20;
+    return { it, h, nameLines, specLines, brand, tags, tagPos };
   });
 
-  const pages = paginate(blocks.slice(2), (n) => headerBlock('訂購明細', `${customerName}　${dateText}${n > 1 ? '（續）' : ''}`), 2400);
-  // 第一頁在標題下面接摘要卡+表頭;之後每頁只有標題+表頭
-  const [sumBlock, headBlock] = blocks;
-  pages.forEach((pg, i) => { if (i === 0) pg.splice(1, 0, sumBlock, headBlock); else pg.splice(1, 0, headBlock); });
-  return pages.map(drawPage);
+  const THEAD = 10 + 14 + 6;   // 表頭高
+  function drawRow(ctx, r, y) {
+    const it = r.it;
+    ctx.save();
+    if (it.cancelled) ctx.globalAlpha = 0.6;
+    ctx.strokeStyle = col.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(X0 + TH, y + 0.5); ctx.lineTo(X0 + CW - TH, y + 0.5); ctx.stroke();
+    const top = y + 10;
+    const midY = y + r.h / 2;
+    // 縮圖
+    ctx.save(); roundRect(ctx, X0 + TH, midY - imgW / 2, imgW, imgW, 8); ctx.clip();
+    ctx.fillStyle = '#ddd'; ctx.fillRect(X0 + TH, midY - imgW / 2, imgW, imgW);
+    if (it.img) {
+      const k = Math.max(imgW / it.img.width, imgW / it.img.height);
+      const dw = it.img.width * k, dh = it.img.height * k;
+      ctx.drawImage(it.img, X0 + TH + (imgW - dw) / 2, midY - imgW / 2 + (imgW - dh) / 2, dw, dh);
+    }
+    ctx.restore();
+    // 文字區(垂直置中)
+    const textH = r.h - 20;
+    const tx = X0 + TH + imgW + 10;
+    let yy = top + Math.max(0, (Math.max(imgW, textH) - textH) / 2);
+    ctx.textBaseline = 'middle';
+    if (r.brand) { ctx.fillStyle = col.muted; ctx.font = f(11); ctx.fillText(fit(ctx, r.brand, nmW), tx, yy + 6.6); yy += 13.2; }
+    ctx.fillStyle = col.text; ctx.font = f(13, true);
+    r.nameLines.forEach((l) => { ctx.fillText(l, tx, yy + 8.45); yy += 16.9; });
+    if (r.specLines.length) {
+      yy += 1;
+      ctx.fillStyle = col.spec; ctx.font = f(12);
+      r.specLines.forEach((l) => { ctx.fillText(l, tx, yy + 7.8); yy += 15.6; });
+    }
+    r.tags.forEach((tg, i) => {
+      const ps = r.tagPos[i];
+      const ty = yy + 3 + ps.line * 20;
+      ctx.font = f(10.5);
+      ctx.fillStyle = tg[1]; roundRect(ctx, tx + ps.x, ty, ps.w, 17, 8.5); ctx.fill();
+      ctx.fillStyle = tg[2]; ctx.fillText(tg[0], tx + ps.x + 7, ty + 9);
+    });
+    // 右邊三欄
+    const rx = X0 + CW - TH;
+    const lineItem = it.isProduct || it.cancelled;
+    ctx.textBaseline = 'middle';
+    if (lineItem) {
+      const hasUnit = it.unitPrice !== '' && it.unitPrice !== null && it.unitPrice !== undefined;
+      if (hasUnit) {
+        const pt = `$${it.unitPrice}`;
+        ctx.fillStyle = col.price; ctx.font = f(13);
+        ctx.fillText(pt, rx - COL.t - COL.q - 2 - ctx.measureText(pt).width, midY);
+      }
+      const q = Number(it.qty) || 0;
+      ctx.fillStyle = q > 1 ? col.red : col.coffee; ctx.font = f(q > 1 ? 19 : 16, true);
+      const qt = String(q);
+      ctx.fillText(qt, rx - COL.t - COL.q / 2 - ctx.measureText(qt).width / 2, midY);
+    }
+    ctx.fillStyle = col.text; ctx.font = f(14, true);
+    const st = money(it.subtotal);
+    ctx.fillText(st, rx - ctx.measureText(st).width, midY);
+    ctx.restore();
+  }
+  function drawHead(ctx, y) {
+    ctx.textBaseline = 'middle'; ctx.fillStyle = col.muted; ctx.font = f(11);
+    const x = X0 + TH, rx = X0 + CW - TH, my = y + 10 + 7;
+    ctx.fillText('商品', x, my);
+    [['單價', rx - COL.t - COL.q - 2, 'r'], ['數量', rx - COL.t - COL.q / 2, 'c'], ['小計', rx, 'r']].forEach(([t, px, al]) => {
+      const w = ctx.measureText(t).width;
+      ctx.fillText(t, al === 'r' ? px - w : px - w / 2, my);
+    });
+  }
+
+  // ---- 分頁(每頁最多約 2400px 高) ----
+  const MAXH = 2400 / K;
+  const pages = [];
+  let cur = { rows: [], first: true };
+  let used = 14 + sumH + 12 + THEAD + 2;
+  rows.forEach((r) => {
+    if (cur.rows.length && used + r.h + 14 > MAXH) {
+      pages.push(cur);
+      cur = { rows: [], first: false };
+      used = 14 + THEAD + 2;
+    }
+    cur.rows.push(r); used += r.h;
+  });
+  pages.push(cur);
+
+  return pages.map((pg) => {
+    const rowsH = pg.rows.reduce((s, r) => s + r.h, 0);
+    const empty = !items.length;
+    const tableH = empty ? 0 : THEAD + rowsH + 2;
+    const H = 14 + (pg.first ? sumH + 12 : 0) + (empty ? 60 : tableH) + 14;
+    const canvas = createCanvas(W, Math.ceil(H * K));
+    const ctx = canvas.getContext('2d');
+    ctx.scale(K, K);
+    ctx.fillStyle = col.bg; ctx.fillRect(0, 0, 480, H);
+    let y = 14;
+    if (pg.first) { drawSummary(ctx, y); y += sumH + 12; }
+    if (empty) {
+      ctx.fillStyle = col.muted; ctx.font = f(14); ctx.textBaseline = 'middle';
+      const t = '目前沒有進行中的訂單';
+      ctx.fillText(t, 240 - ctx.measureText(t).width / 2, y + 30);
+    } else {
+      ctx.save();
+      ctx.shadowColor = 'rgba(90,60,30,.08)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;
+      ctx.fillStyle = '#fff'; roundRect(ctx, X0, y, CW, tableH, 18); ctx.fill();
+      ctx.restore();
+      drawHead(ctx, y);
+      let ry = y + THEAD;
+      pg.rows.forEach((r) => { drawRow(ctx, r, ry); ry += r.h; });
+    }
+    return canvas.toBuffer('image/png');
+  });
 }
 
 module.exports = { renderOverview, renderDetail, renderCustomerSummary, fontsOk: !!fontsOk };
