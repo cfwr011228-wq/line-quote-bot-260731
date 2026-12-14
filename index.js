@@ -1448,8 +1448,8 @@ async function handleEventInner(event) {
         quickReplyItems: resolution.candidates.map((c) => ({ label: c.combined, text: c.combined })),
       }));
     }
-    sessions.set(userId, { flow: 'orderExtras', step: 'awaitAmount', data: { customerName: resolution.resolved, items: [], paymentMethod: null, pendingExtraIdentifier: '補收國際運費' } });
-    return client.replyMessage(event.replyToken, buildStepMessage(`客人：${resolution.resolved}\n請輸入「補收國際運費」的金額數字就好，例如：350`));
+    sessions.set(userId, { flow: 'orderExtras', step: 'awaitIntlKg', data: { customerName: resolution.resolved, items: [], paymentMethod: null } });
+    return client.replyMessage(event.replyToken, buildStepMessage(`客人：${resolution.resolved}\n補收國際運費：請輸入重量（公斤），例如：2.3`));
   }
 
   if (session.flow === 'orderCustomerDisambiguate') {
@@ -1464,9 +1464,8 @@ async function handleEventInner(event) {
     session.flow = 'orderExtras';
     if (session.data.startWithIntlFee) {
       delete session.data.startWithIntlFee;
-      session.step = 'awaitAmount';
-      session.data.pendingExtraIdentifier = '補收國際運費';
-      return client.replyMessage(event.replyToken, buildStepMessage(`客人：${chosen.combined}\n請輸入「補收國際運費」的金額數字就好，例如：350`));
+      session.step = 'awaitIntlKg';
+      return client.replyMessage(event.replyToken, buildStepMessage(`客人：${chosen.combined}\n補收國際運費：請輸入重量（公斤），例如：2.3`));
     }
     return client.replyMessage(event.replyToken, buildStepMessage(`已選擇「${chosen.combined}」✅\n要加運費／出貨方式嗎？`, {
       quickReplyItems: [
@@ -1504,6 +1503,31 @@ async function handleEventInner(event) {
     const meetupMenu = {
       quickReplyItems: MEETUP_PEOPLE.map((p) => ({ label: p, text: p })),
     };
+
+    // 補收國際運費:先問公斤數,再問每公斤單價,總價 = 公斤數 × 每公斤單價(單價是浮動的,每次依當下運費輸入)
+    if (session.step === 'awaitIntlKg') {
+      const kg = Number(String(text).replace(/[^\d.]/g, ''));
+      if (!text || isNaN(kg) || kg <= 0) {
+        return client.replyMessage(event.replyToken, buildStepMessage('請輸入重量（公斤）數字就好，例如：2.3'));
+      }
+      session.data.pendingIntlKg = kg;
+      session.step = 'awaitIntlRate';
+      const lastRate = global.lastIntlRate;
+      return client.replyMessage(event.replyToken, buildStepMessage(`${kg} 公斤\n請輸入每公斤單價，例如：520`, lastRate ? { quickReplyItems: [{ label: `上次單價 ${lastRate}`, text: String(lastRate) }] } : undefined));
+    }
+    if (session.step === 'awaitIntlRate') {
+      const rate = Number(String(text).replace(/[^\d.]/g, ''));
+      if (!text || isNaN(rate) || rate <= 0) {
+        return client.replyMessage(event.replyToken, buildStepMessage('請輸入每公斤單價數字就好，例如：520'));
+      }
+      const kg = session.data.pendingIntlKg;
+      session.data.items = session.data.items || [];
+      session.data.items.push({ identifier: '補收國際運費', quantity: kg, unitPrice: rate, color: null, size: null, style: null });
+      global.lastIntlRate = rate;
+      delete session.step;
+      delete session.data.pendingIntlKg;
+      return client.replyMessage(event.replyToken, buildStepMessage(`已加入「補收國際運費」${kg} 公斤 × $${rate} = $${Math.round(kg * rate)}✅\n還要加運費／出貨方式嗎？`, mainMenu));
+    }
 
     // 等待輸入折扣/韓國境內運費/補收國際運費/購物金的金額
     if (session.step === 'awaitAmount') {
@@ -1572,6 +1596,11 @@ async function handleEventInner(event) {
       session.data.items = session.data.items || [];
       session.data.items.push({ identifier: presetMap[text].identifier, quantity: 1, color: null, size: null, style: null });
       return client.replyMessage(event.replyToken, buildStepMessage(`已加入「${presetMap[text].identifier}」✅\n還要加運費／出貨方式嗎？`, mainMenu));
+    }
+
+    if (otherTypeMap[text] && otherTypeMap[text].identifier === '補收國際運費') {
+      session.step = 'awaitIntlKg';
+      return client.replyMessage(event.replyToken, buildStepMessage('補收國際運費：請輸入重量（公斤），例如：2.3'));
     }
 
     if (otherTypeMap[text]) {
