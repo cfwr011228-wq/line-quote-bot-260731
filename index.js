@@ -8,9 +8,6 @@ const config = {
 };
 const client = new line.Client(config);
 const app = express();
-// Musinsa 自動上架：代抓商品資料（Google 會被 Musinsa 擋）
-const musinsa = require('./musinsa');
-musinsa.mount(app);
 
 // ---------- 客人帳號（自助身分驗證、到貨通知用，跟內部帳號是不同的LINE Channel）----------
 const customerConfig = {
@@ -1245,11 +1242,15 @@ async function handleEventInner(event) {
     }
   }
 
-  if (text === '選單' || text === '功能' || text === 'menu') {
+  // 「選」一個字就能叫出主選單(群組裡沒有圖文選單,用這個代替);六個按鈕跟圖文選單一致
+  if (text === '選' || text === '選單' || text === '功能' || text === 'menu' || text === '菜單') {
     return client.replyMessage(event.replyToken, buildStepMessage('請選擇要做什麼', {
       quickReplyItems: [
         { label: '🧾 報價', text: '報價選單' },
-        { label: '📦 訂單', text: '訂單選單' },
+        { label: '🛒 新增訂單', text: '新增訂單' },
+        { label: '💰 收款', text: '收款' },
+        { label: '📋 客戶明細', text: '客戶明細' },
+        { label: '🚚 可出貨', text: '可出貨' },
         { label: '🛠️ 管理', text: '管理選單' },
       ],
     }));
@@ -1399,8 +1400,11 @@ async function handleEventInner(event) {
 
   const session = sessions.get(userId);
   if (!session) {
+    // 在群組/多人聊天室裡,沒有進行中的流程、又不是已知指令的訊息(一般聊天、貼照片)一律不回,避免洗版;
+    // 要用功能時輸入「選」叫出按鈕選單
+    if (event.source.type === 'group' || event.source.type === 'room') return;
     return client.replyMessage(event.replyToken, buildStepMessage(
-      '輸入「選單」查看所有功能\n\n' +
+      '輸入「選」或「選單」查看所有功能\n\n' +
       '📋 報價\n・同行報價\n・韓國代購／線上免稅店／實體免稅店／美國代購\n・批次貼圖\n\n' +
       '📦 訂單\n・新增訂單\n・收款\n・客戶明細\n・收件資料\n\n' +
       '🛠️ 管理\n・改報價／改利潤\n・更新採購表／更新營收表\n・採購清單\n・可出貨（點名字看出貨明細）'
