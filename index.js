@@ -732,6 +732,7 @@ const MEETUP_PEOPLE = ['小芳', '新竹好市多', '竹北享平方', '宛柔',
 const ORDER_EXTRA_OTHER_TYPES = [
   { label: '💸 折扣', text: '加折扣', identifier: '折扣' },
   { label: '🚚 韓國境內運費', text: '加韓國境內運費', identifier: '韓國境內運費' },
+  { label: '✈️ 補收國際運費', text: '加補收國際運費', identifier: '補收國際運費' },
   { label: '🎁 使用購物金', text: '加購物金', identifier: '購物金' },
 ];
 
@@ -1473,7 +1474,7 @@ async function handleEventInner(event) {
       quickReplyItems: MEETUP_PEOPLE.map((p) => ({ label: p, text: p })),
     };
 
-    // 等待輸入折扣/韓國境內運費/購物金的金額
+    // 等待輸入折扣/韓國境內運費/補收國際運費/購物金的金額
     if (session.step === 'awaitAmount') {
       const num = Number(text.replace(/[^\d.-]/g, ''));
       if (!text || isNaN(num) || num === 0) {
@@ -1481,10 +1482,13 @@ async function handleEventInner(event) {
       }
       const identifier = session.data.pendingExtraIdentifier;
       session.data.items = session.data.items || [];
-      session.data.items.push({ identifier, quantity: -Math.abs(num), color: null, size: null, style: null });
+      // 補收國際運費是向客人多收的錢,金額是正的;折扣/韓國境內運費/購物金一律當扣款(負數)
+      const isCharge = identifier === '補收國際運費';
+      const signed = isCharge ? Math.abs(num) : -Math.abs(num);
+      session.data.items.push({ identifier, quantity: signed, color: null, size: null, style: null });
       delete session.step;
       delete session.data.pendingExtraIdentifier;
-      return client.replyMessage(event.replyToken, buildStepMessage(`已加入「${identifier}」-${Math.abs(num)}✅\n還要加運費／出貨方式嗎？`, mainMenu));
+      return client.replyMessage(event.replyToken, buildStepMessage(`已加入「${identifier}」${isCharge ? '+' : '-'}${Math.abs(num)}✅\n還要加運費／出貨方式嗎？`, mainMenu));
     }
 
     // 等待輸入自訂運費代碼
