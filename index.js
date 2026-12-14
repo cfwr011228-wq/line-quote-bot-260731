@@ -725,6 +725,7 @@ const ORDER_EXTRA_PRESETS = [
 const ORDER_EXTRA_OTHER_PRESETS = [
   { label: '🚛 宅配', text: '加宅配', identifier: '宅配' },
   { label: '🚛 宅配_免運', text: '加宅配免運', identifier: '宅配_免運' },
+  { label: '🚛 宅配_郵局', text: '加宅配郵局', identifier: '宅配_郵局' },
 ];
 // 面交需要另外選是哪一位
 const MEETUP_PEOPLE = ['小芳', '新竹好市多', '竹北享平方', '宛柔', '苗栗市面交'];
@@ -1277,6 +1278,7 @@ async function handleEventInner(event) {
         { label: '💰 收款', text: '收款' },
         { label: '📋 客戶明細', text: '客戶明細' },
         { label: '📮 收件資料', text: '收件資料' },
+        { label: '✈️ 補收國際運費', text: '補收國際運費' },
       ],
     }));
   }
@@ -1374,6 +1376,12 @@ async function handleEventInner(event) {
     return client.replyMessage(event.replyToken, buildStepMessage(stepPrompt(step, session), step));
   }
 
+  // 只補收國際運費、沒有新商品的情況(貨到了秤完重量才算給客人):直接問客人 → 問金額 → 還可以加其他運費 → 完成
+  if (text === '補收國際運費' || text === '補運費') {
+    sessions.set(userId, { flow: 'intlFeeCustomer', data: {} });
+    return client.replyMessage(event.replyToken, buildStepMessage('請輸入要補收國際運費的客人姓名（或會員編號）'));
+  }
+
   if (text === '收款') {
     sessions.set(userId, { flow: 'collectPayment', step: 'awaitName', data: {} });
     return client.replyMessage(event.replyToken, buildStepMessage('請輸入客人姓名'));
@@ -1427,6 +1435,23 @@ async function handleEventInner(event) {
     }
   }
 
+  if (session.flow === 'intlFeeCustomer') {
+    let resolution;
+    try {
+      resolution = await resolveCustomerName(text.trim());
+    } catch (err) {
+      return client.replyMessage(event.replyToken, buildStepMessage(`⚠️ ${err.message}\n請確認客人姓名/會員編號正確後重新輸入（或輸入「取消」）。`));
+    }
+    if (resolution.candidates) {
+      sessions.set(userId, { flow: 'orderCustomerDisambiguate', data: { items: [], paymentMethod: null, pendingCandidates: resolution.candidates, startWithIntlFee: true } });
+      return client.replyMessage(event.replyToken, buildStepMessage('有多位同名客人，請選擇是哪一位：', {
+        quickReplyItems: resolution.candidates.map((c) => ({ label: c.combined, text: c.combined })),
+      }));
+    }
+    sessions.set(userId, { flow: 'orderExtras', step: 'awaitAmount', data: { customerName: resolution.resolved, items: [], paymentMethod: null, pendingExtraIdentifier: '補收國際運費' } });
+    return client.replyMessage(event.replyToken, buildStepMessage(`客人：${resolution.resolved}\n請輸入「補收國際運費」的金額數字就好，例如：350`));
+  }
+
   if (session.flow === 'orderCustomerDisambiguate') {
     const chosen = session.data.pendingCandidates.find((c) => c.combined === text.trim());
     if (!chosen) {
@@ -1437,6 +1462,12 @@ async function handleEventInner(event) {
     session.data.customerName = chosen.combined;
     delete session.data.pendingCandidates;
     session.flow = 'orderExtras';
+    if (session.data.startWithIntlFee) {
+      delete session.data.startWithIntlFee;
+      session.step = 'awaitAmount';
+      session.data.pendingExtraIdentifier = '補收國際運費';
+      return client.replyMessage(event.replyToken, buildStepMessage(`客人：${chosen.combined}\n請輸入「補收國際運費」的金額數字就好，例如：350`));
+    }
     return client.replyMessage(event.replyToken, buildStepMessage(`已選擇「${chosen.combined}」✅\n要加運費／出貨方式嗎？`, {
       quickReplyItems: [
         ...ORDER_EXTRA_PRESETS.map((t) => ({ label: t.label, text: t.text })),
