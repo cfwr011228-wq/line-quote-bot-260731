@@ -8,6 +8,9 @@ const config = {
 };
 const client = new line.Client(config);
 const app = express();
+// Musinsa 自動上架：代抓商品資料（Google 會被 Musinsa 擋）
+const musinsa = require('./musinsa');
+musinsa.mount(app);
 
 // ---------- 客人帳號（自助身分驗證、到貨通知用，跟內部帳號是不同的LINE Channel）----------
 const customerConfig = {
